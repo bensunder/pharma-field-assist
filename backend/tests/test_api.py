@@ -1,6 +1,7 @@
 """End-to-end API tests through the real FastAPI stack (TestClient), with mocked downstreams."""
 
 import json
+from datetime import date, timedelta
 
 import pytest
 
@@ -205,14 +206,23 @@ def test_log_call_hitl(client):
     assert acct["data"]["accounts"][0]["last_call"] is not None
 
 
+def _next_weekday() -> str:
+    """A future weekday, so the free-slot query never lands in the past (the calendar hides past slots)."""
+    d = date.today() + timedelta(days=1)
+    while d.weekday() >= 5:
+        d += timedelta(days=1)
+    return d.isoformat()
+
+
 # ----------------------------------------------------------------------------- incident drill
 def test_graph_outage_trips_breaker_degrades_and_recovers(client):
     mgr, rep = auth(client, "manager"), auth(client, "rep")
     assert client.post("/api/ops/faults", json={"dependency": "graph", "mode": "error"}, headers=mgr).status_code == 200
+    ask = f"When am I free on {_next_weekday()}?"
 
     statuses = []
     for _ in range(4):
-        t = client.post("/api/chat", json={"message": "When am I free on 2026-12-03?"}, headers=rep).json()
+        t = client.post("/api/chat", json={"message": ask}, headers=rep).json()
         assert t["degraded"] and "not** booked" in t["answer"]
         statuses.append(t["tool_calls"][-1]["status"])
     assert statuses[-1] == "circuit_open"
@@ -225,7 +235,7 @@ def test_graph_outage_trips_breaker_degrades_and_recovers(client):
 
     client.post("/api/ops/faults", json={"dependency": "graph", "mode": "none"}, headers=mgr)
     client.post("/api/ops/breakers/graph/reset", headers=mgr)
-    t = client.post("/api/chat", json={"message": "When am I free on 2026-12-03?"}, headers=rep).json()
+    t = client.post("/api/chat", json={"message": ask}, headers=rep).json()
     assert not t["degraded"] and t["data"]["slots"]
 
     kinds = [e["event_type"] for e in client.get("/api/audit?limit=50", headers=auth(client, "compliance")).json()]
